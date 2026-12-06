@@ -2,6 +2,7 @@
 ## Fig 2 : Fv/FM and Chlorophyll graphs with P-values
 ## For each response variable: all-treatments plot (top) + -log10(P) (middle)
 ## + adjusted R2 (bottom), stacked like Fig 1A. Dashed vertical line at TOE = 410.
+## + Supplemental tables (xlsx) for every variable (see section at the bottom)
 ###################################################################################
 # Import libraries
 library(tidyverse)
@@ -137,3 +138,90 @@ for (var in response_vars) {
   
   message("Done: ", var)
 }
+
+
+############################################################################################################
+############################################################################################################
+## NEW: SUPPLEMENTAL TABLES (xlsx) -> paper_tables/
+##   Supplemental_all_treatments_tables.xlsx
+##     One workbook, one sheet per response variable (same order as response_vars).
+##     Each sheet: one row per TOE (ascending), columns TOE, Site*Year, Treatment, Site, Year (raw
+##     Type III P-values) and adjR2 -- the same layout as the Fig 1A and Fig 2 tables.
+## The statistics come from the same fit_one() used for the graphs above (all five treatments, sum
+## contrasts, Anova type = 3), so each table matches its plotted -log(P) and R2 panels exactly.
+##
+## Rounding: adjR2 -> 2 decimals, anything < 0.01 shown as "<0.01"
+##           P-value: >= 0.01 -> 2 decimals; 0.001 to < 0.01 -> 3 decimals; < 0.001 -> "<0.001"
+############################################################################################################
+
+# Make sure openxlsx is installed and loaded (needed here even if the top of the script was not re-run)
+if (!requireNamespace("openxlsx", quietly = TRUE)) install.packages("openxlsx")
+library(openxlsx)
+
+dir.create("paper_tables", showWarnings = FALSE)
+
+hdr_style <- createStyle(textDecoration = "bold", border = "TopBottom", borderStyle = "thin",
+                         halign = "center")                  # rule above and below the header row
+end_style <- createStyle(border = "bottom", borderStyle = "thin")   # rule below the last row
+txt_style <- createStyle(halign = "center")                  # formatted values are stored as text; all cells centered
+
+# P-value formatter (returns text so trailing zeros are kept, e.g. "0.50", "0.005")
+fmt_p <- function(p) {
+  out <- rep(NA_character_, length(p))
+  ok  <- !is.na(p)
+  out[ok & p >= 0.01]            <- sprintf("%.2f", p[ok & p >= 0.01])
+  mid <- ok & p >= 0.001 & p < 0.01
+  out[mid]                       <- sprintf("%.3f", p[mid])      # 3 decimal places, e.g. 0.00467 -> "0.005"
+  out[ok & p < 0.001]            <- "<0.001"
+  out
+}
+
+# adjR2: 2 decimals, anything below 0.01 shown as "<0.01"
+fmt_r2 <- function(x) {
+  out <- rep(NA_character_, length(x))
+  ok  <- !is.na(x)
+  out[ok & x < 0.01]  <- "<0.01"
+  out[ok & x >= 0.01] <- sprintf("%.2f", x[ok & x >= 0.01])
+  out
+}
+
+wb <- createWorkbook()
+
+for (var in response_vars) {
+  
+  # same per-TOE Type III fits as the graphs
+  stats_var <- PS2_all %>%
+    group_by(TOE) %>%
+    group_modify(~ tryCatch(fit_one(.x, var),
+                            error = function(e) tibble(Term = NA_character_, P = NA_real_, adjR2 = NA_real_))) %>%
+    ungroup() %>%
+    filter(!is.na(Term))
+  
+  # one row per TOE (ascending); columns Site*Year, Treatment, Site, Year, adjR2
+  tab <- stats_var %>%
+    mutate(Term = ifelse(Term == "Site:Year", "Site*Year", Term)) %>%
+    select(TOE, Term, P, adjR2) %>%
+    pivot_wider(names_from = Term, values_from = P) %>%
+    select(TOE, `Site*Year`, Treatment, Site, Year, adjR2) %>%
+    arrange(TOE) %>%
+    mutate(across(c(`Site*Year`, Treatment, Site, Year), fmt_p),
+           adjR2 = fmt_r2(adjR2))
+  
+  # warn if some TOE values could not be fit (those rows are absent from the graph too)
+  n_toe_all <- n_distinct(PS2_all$TOE)
+  if (nrow(tab) < n_toe_all) {
+    message("NOTE: ", var, " -- model could not be fit at ", n_toe_all - nrow(tab),
+            " of ", n_toe_all, " TOE values; those rows are not in the table (or the graph).")
+  }
+  
+  addWorksheet(wb, var, gridLines = FALSE)
+  writeData(wb, var, tab, headerStyle = hdr_style, na.string = "")
+  addStyle(wb, var, txt_style, rows = 2:(nrow(tab) + 1), cols = 1:ncol(tab), gridExpand = TRUE)
+  addStyle(wb, var, end_style, rows = nrow(tab) + 1, cols = 1:ncol(tab), gridExpand = TRUE, stack = TRUE)
+  setColWidths(wb, var, cols = 1:ncol(tab), widths = c(7, 11, 11, 9, 9, 9))
+  
+  message("Table done: ", var)
+}
+
+saveWorkbook(wb, "paper_tables/Supplemental_all_treatments_tables.xlsx", overwrite = TRUE)
+message("Tables written to paper_tables/")

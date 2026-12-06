@@ -24,15 +24,18 @@ PS2_early_lagged <- PS2_lag %>% filter(Timepoint == "Early")
 PS2_late_lagged  <- PS2_lag %>% filter(Timepoint == "Late")
 
 # ---- Models ---------------------------------------------------------------
-lm_chl_early <- lm(Fv.Fm ~ ChlIdx_lag2 + Site * Year + Treatment, data = PS2_early_lagged)
-lm_ari_early <- lm(Fv.Fm ~ AriIdx_lag2 + Site * Year + Treatment, data = PS2_early_lagged)
-lm_chl_late  <- lm(Fv.Fm ~ ChlIdx_lag2 + Site * Year + Treatment, data = PS2_late_lagged)
-lm_ari_late  <- lm(Fv.Fm ~ AriIdx_lag2 + Site * Year + Treatment, data = PS2_late_lagged)
+# Sum contrasts so the Type III tests are valid (we are testing a Site x Year interaction)
+sum_contr <- list(Site = "contr.sum", Year = "contr.sum", Treatment = "contr.sum")
 
-Anova(lm_chl_early)
-Anova(lm_ari_early)
-Anova(lm_chl_late)
-Anova(lm_ari_late)
+lm_chl_early <- lm(Fv.Fm ~ ChlIdx_lag2 + Site * Year + Treatment, data = PS2_early_lagged, contrasts = sum_contr)
+lm_ari_early <- lm(Fv.Fm ~ AriIdx_lag2 + Site * Year + Treatment, data = PS2_early_lagged, contrasts = sum_contr)
+lm_chl_late  <- lm(Fv.Fm ~ ChlIdx_lag2 + Site * Year + Treatment, data = PS2_late_lagged,  contrasts = sum_contr)
+lm_ari_late  <- lm(Fv.Fm ~ AriIdx_lag2 + Site * Year + Treatment, data = PS2_late_lagged,  contrasts = sum_contr)
+
+Anova(lm_chl_early, type = 3)
+Anova(lm_ari_early, type = 3)
+Anova(lm_chl_late,  type = 3)
+Anova(lm_ari_late,  type = 3)
 
 # ---- Theme ----------------------------------------------------------------
 tag_y <- 0.955   # >>> vertical position of the A / B tags (1 = very top); lower number = lower <<<
@@ -119,3 +122,98 @@ dir.create("paper_graphs/z_Extra", showWarnings = FALSE, recursive = TRUE)
 
 ggsave("paper_graphs/Fig3_fvfm_chlidx_early_late.pdf",        plot = Fig_chl, width = 14, height = 6.5, units = "in")
 ggsave("paper_graphs/z_Extra/fvfm_aridx_early_late.pdf", plot = Fig_ari, width = 14, height = 6.5, units = "in")
+
+
+############################################################################################################
+############################################################################################################
+## NEW: SUPPLEMENTAL TABLES (xlsx) -> paper_tables/
+##   Fig3_ChlIdx_ANOVA_table.xlsx   full Type III ANOVA of Fv/Fm ~ ChlIdx (24 h prior) + Site * Year + Treatment,
+##                                  Early block above Late block (uses lm_chl_early and lm_chl_late above)
+##
+## Rounding: Sum Sq, F value -> 2 decimals, BUT a value that would show as 0.00 is given at
+##             2 significant figures instead (e.g. 0.0034), so nothing is ever displayed as 0.00
+##           Df -> integer
+##           P-value: >= 0.01 -> 2 decimals; 0.001 to < 0.01 -> 3 decimals; < 0.001 -> "<0.001"
+############################################################################################################
+
+# Make sure openxlsx is installed and loaded (needed here even if the top of the script was not re-run)
+if (!requireNamespace("openxlsx", quietly = TRUE)) install.packages("openxlsx")
+library(openxlsx)
+
+dir.create("paper_tables", showWarnings = FALSE)
+
+hdr_style  <- createStyle(textDecoration = "bold", border = "TopBottom", borderStyle = "thin",
+                          halign = "center")                  # rule above and below the header row
+end_style  <- createStyle(border = "bottom", borderStyle = "thin")   # rule below the last row
+lab_style  <- createStyle(textDecoration = "bold", fontSize = 13)
+term_style <- createStyle(textDecoration = "bold", halign = "center")
+int_style  <- createStyle(numFmt = "0", halign = "center")
+txt_style  <- createStyle(halign = "center")                   # formatted values are stored as text; all cells centered
+
+# P-value formatter (returns text so trailing zeros are kept, e.g. "0.50", "0.005")
+fmt_p <- function(p) {
+  out <- rep(NA_character_, length(p))
+  ok  <- !is.na(p)
+  out[ok & p >= 0.01]            <- sprintf("%.2f", p[ok & p >= 0.01])
+  mid <- ok & p >= 0.001 & p < 0.01
+  out[mid]                       <- sprintf("%.3f", p[mid])      # 3 decimal places, e.g. 0.00467 -> "0.005"
+  out[ok & p < 0.001]            <- "<0.001"
+  out
+}
+
+# Sum Sq / F value: 2 decimals, but a value that would print as 0.00 keeps 2 significant figures
+fmt_num <- function(x) {
+  out  <- rep(NA_character_, length(x))
+  ok   <- !is.na(x)
+  tiny <- ok & x != 0 & round(x, 2) == 0
+  norm <- ok & !tiny
+  out[norm] <- sprintf("%.2f", x[norm])
+  out[tiny] <- formatC(signif(x[tiny], 2), format = "fg", digits = 2, flag = "#")
+  out
+}
+
+############################################################################################################
+#Fig 3 table - full Type III ANOVA for the ChlIdx models, Early above Late
+#Laid out like the Anova() console output: Term | Sum Sq | Df | F value | Pr(>F)
+#Models were fit above with sum contrasts, so the Type III tests are valid. No post-hoc output.
+
+chl_models <- list(Early = lm_chl_early, Late = lm_chl_late)
+
+wb <- createWorkbook()
+addWorksheet(wb, "Fig3_ChlIdx_ANOVA", gridLines = FALSE)
+
+row_now <- 1
+for (tp in names(chl_models)) {
+  a <- as.data.frame(Anova(chl_models[[tp]], type = 3))
+  
+  tab_3 <- tibble(Term       = rownames(a),
+                  `Sum Sq`   = fmt_num(a[["Sum Sq"]]),
+                  Df         = as.integer(a[["Df"]]),
+                  `F value`  = fmt_num(a[["F value"]]),
+                  `Pr(>F)`   = fmt_p(a[["Pr(>F)"]])) %>%
+    mutate(Term = case_when(Term == "ChlIdx_lag2" ~ "ChlIdx (24 h prior)",   # paper-ready predictor name
+                            Term == "Site:Year"   ~ "Site*Year",
+                            TRUE                  ~ Term))
+  
+  first <- row_now + 2
+  last  <- row_now + 1 + nrow(tab_3)
+  
+  # label row (e.g. "Early"), then header + ANOVA rows directly beneath it
+  writeData(wb, "Fig3_ChlIdx_ANOVA",
+            paste0(tp, " -- Type III ANOVA, Fv/Fm ~ ChlIdx (24 h prior) + Site * Year + Treatment"),
+            startRow = row_now, startCol = 1)
+  addStyle(wb, "Fig3_ChlIdx_ANOVA", lab_style, rows = row_now, cols = 1)
+  
+  writeData(wb, "Fig3_ChlIdx_ANOVA", tab_3, startRow = row_now + 1, startCol = 1,
+            headerStyle = hdr_style, na.string = "")        # Residuals F and P are blank, as in Anova()
+  addStyle(wb, "Fig3_ChlIdx_ANOVA", term_style, rows = first:last, cols = 1)
+  addStyle(wb, "Fig3_ChlIdx_ANOVA", int_style,  rows = first:last, cols = 3,          gridExpand = TRUE)
+  addStyle(wb, "Fig3_ChlIdx_ANOVA", txt_style,  rows = first:last, cols = c(2, 4, 5), gridExpand = TRUE)
+  addStyle(wb, "Fig3_ChlIdx_ANOVA", end_style,  rows = last, cols = 1:5, gridExpand = TRUE, stack = TRUE)
+  
+  row_now <- row_now + nrow(tab_3) + 4                      # one blank row between blocks
+}
+setColWidths(wb, "Fig3_ChlIdx_ANOVA", cols = 1:5, widths = c(19, 10, 6, 9, 9))
+saveWorkbook(wb, "paper_tables/Fig3_ChlIdx_ANOVA_table.xlsx", overwrite = TRUE)
+
+message("Tables written to paper_tables/")

@@ -1,6 +1,7 @@
 ##################################################################################
 ## Fig 2 : Fv/FM and Chlorophyl graphs with P-values
 ## Get select graphs for 20 and 100%
+## + Supplemental tables (xlsx) for the Fv/Fm and ChlIdx P-value / R2 panels (see section at the bottom)
 ## 
 ###################################################################################
 #Import libraries
@@ -22,19 +23,21 @@ year_fill_colors <- c("2010" = "#8FC1E3", "2014" = "#FFA858")
 library(car)
 library(patchwork)
 
-# Data for the models: 20% and 100% only (same subset as the top graphs)
-PS2_sub <- PS2_all %>%
-  dplyr::filter(Treatment %in% c("20%", "100%")) %>%
-  mutate(Treatment = factor(Treatment, levels = c("20%", "100%")),
-         Year = factor(Year, levels = c(2010, 2014)),
+# Data for the models: ALL five treatments. The main-text graphs only show 20% and 100%,
+# but every statistic (overall models, P-value / R2 panels, supplemental tables) uses all treatments.
+PS2_mod <- PS2_all %>%
+  mutate(Year = factor(Year, levels = c(2010, 2014)),
          Site = factor(Site, levels = c("Oregon", "California")))
 
-#Overall models
-mod_FvFm <- lm(Fv.Fm ~ Site * Year + Treatment, data = PS2_sub)
-Anova(mod_FvFm)
+# Sum contrasts so the Type III tests are valid (we are testing a Site x Year interaction)
+sum_contr <- list(Site = "contr.sum", Year = "contr.sum", Treatment = "contr.sum")
 
-mod_ChlIdx <- lm(ChlIdx ~ Site * Year + Treatment, data = PS2_sub)
-Anova(mod_ChlIdx)
+#Overall models (Type III)
+mod_FvFm <- lm(Fv.Fm ~ Site * Year + Treatment, data = PS2_mod, contrasts = sum_contr)
+Anova(mod_FvFm, type = 3)
+
+mod_ChlIdx <- lm(ChlIdx ~ Site * Year + Treatment, data = PS2_mod, contrasts = sum_contr)
+Anova(mod_ChlIdx, type = 3)
 
 
 
@@ -137,14 +140,17 @@ ggsave("paper_graphs/fvfm_chlidx_2x4.pdf",
 
 ############################################################################################################
 #P-value and R2 graphs
-# Fit the same model at each TOE; keep P-value per term and adjusted R2 of the full model
+# Fit the same model at each TOE (all five treatments, Type III, sum contrasts);
+# keep P-value per term and adjusted R2 of the full model
 get_toe_stats <- function(data, response) {
   data %>%
     group_by(TOE) %>%
     group_modify(~ {
       out <- tryCatch({
-        m <- lm(as.formula(paste0("`", response, "` ~ Site * Year + Treatment")), data = .x)
-        a <- Anova(m)
+        d <- droplevels(.x)    # drop treatments/levels not sampled at this TOE
+        m <- lm(as.formula(paste0("`", response, "` ~ Site * Year + Treatment")), data = d,
+                contrasts = sum_contr)
+        a <- Anova(m, type = 3)
         tibble(Term = rownames(a),
                p = a$`Pr(>F)`,
                adjR2 = summary(m)$adj.r.squared)
@@ -155,14 +161,14 @@ get_toe_stats <- function(data, response) {
       out
     }) %>%
     ungroup() %>%
-    dplyr::filter(Term != "Residuals") %>%
+    dplyr::filter(Term %in% c("Site", "Year", "Treatment", "Site:Year")) %>%   # drops (Intercept) and Residuals
     mutate(negLogP = -log10(p),
            Term = dplyr::recode(Term, "Site:Year" = "Site*Year"),
            Term = factor(Term, levels = c("Site*Year", "Site", "Year", "Treatment")))
 }
 
-toe_stats_fvfm   <- get_toe_stats(PS2_sub, "Fv.Fm")
-toe_stats_chlidx <- get_toe_stats(PS2_sub, "ChlIdx")
+toe_stats_fvfm   <- get_toe_stats(PS2_mod, "Fv.Fm")
+toe_stats_chlidx <- get_toe_stats(PS2_mod, "ChlIdx")
 
 ############################################################################################################
 ###################################### Formatting (middle + bottom) ########################################
@@ -205,6 +211,14 @@ term_colors <- c("Site*Year" = "royalblue3",
                  "Site"      = "#7570B3",
                  "Year"      = "#E7298A")
 
+# Y range for the -log(P) panels, set from the data so no line runs off the top.
+# Both panels share one range (so they stay comparable); ticks stop at the rounded-up data maximum, and
+# optional extra headroom above that (p_headroom; 1 = none).
+p_data_max <- max(c(toe_stats_fvfm$negLogP, toe_stats_chlidx$negLogP)[is.finite(c(toe_stats_fvfm$negLogP, toe_stats_chlidx$negLogP))], na.rm = TRUE)
+p_step     <- if (p_data_max <= 10) 2.5 else if (p_data_max <= 25) 5 else 10      # tick spacing
+p_top      <- ceiling(p_data_max / p_step) * p_step                              # top tick (just above the data)
+p_headroom <- 1         # >>> 1 = axis ends exactly at the top tick (15); raise (e.g. 1.1) to add empty space above <<<
+
 #Middle: -log10(P-value) across TOE (black dashed line = P of 0.05, same as Fig 1a)
 # show_legend = TRUE puts the legend inside the upper right corner; FALSE removes it
 make_P_plot <- function(toe_stats, show_legend = TRUE) {
@@ -213,8 +227,8 @@ make_P_plot <- function(toe_stats, show_legend = TRUE) {
     geom_hline(yintercept = -log10(0.05), color = "black", linetype = "11", linewidth = 0.8) +
     geom_line(linewidth = 0.9, linetype = "solid") +
     scale_color_manual(values = term_colors) +
-    scale_y_continuous(breaks = seq(0, 10, 2.5)) +   # <-- ticks at 0, 2.5, 5, 7.5, 10
-    coord_cartesian(ylim = c(0, 10)) +               # <-- upper limit of the axis
+    scale_y_continuous(breaks = seq(0, p_top, by = p_step)) +   # ticks stop at the top of the data
+    coord_cartesian(ylim = c(0, p_top * p_headroom)) +           # top of the axis
     labs(x = NULL, y = "\u2010log(P)") +     # \u2010 = short hyphen instead of the wide minus sign
     fig_theme +
     theme(axis.text.x = element_blank(),
@@ -302,3 +316,78 @@ Fig2_full
 
 ggsave("paper_graphs/Fig2_fvfm_chlidx_stats.pdf",
        plot = Fig2_full, width = 20, height = 16, units = "in")
+
+
+############################################################################################################
+############################################################################################################
+## NEW: SUPPLEMENTAL TABLES (xlsx) -> paper_tables/
+##   Fig2_FvFm_table.xlsx    one row per TOE: raw P for each term + adjusted R2 (Fv/Fm, all 5 treatments)
+##   (Fig2_ChlIdx_table.xlsx is switched off for now -- see the end of this section)
+## Built directly from toe_stats_fvfm / toe_stats_chlidx, so the table values are exactly the ones plotted
+## in the P-value and R2 panels of Fig 2.
+##
+## Rounding: adjR2 -> 2 decimals, anything < 0.01 shown as "<0.01"
+##           P-value: >= 0.01 -> 2 decimals; 0.001 to < 0.01 -> 3 decimals; < 0.001 -> "<0.001"
+############################################################################################################
+
+# Make sure openxlsx is installed and loaded (needed here even if the top of the script was not re-run)
+if (!requireNamespace("openxlsx", quietly = TRUE)) install.packages("openxlsx")
+library(openxlsx)
+
+dir.create("paper_tables", showWarnings = FALSE)
+
+hdr_style <- createStyle(textDecoration = "bold", border = "TopBottom", borderStyle = "thin",
+                         halign = "center")                  # rule above and below the header row
+end_style <- createStyle(border = "bottom", borderStyle = "thin")   # rule below the last row
+txt_style <- createStyle(halign = "center")                  # formatted values are stored as text; all cells centered
+
+# P-value formatter (returns text so trailing zeros are kept, e.g. "0.50")
+fmt_p <- function(p) {
+  out <- rep(NA_character_, length(p))
+  ok  <- !is.na(p)
+  out[ok & p >= 0.01]            <- sprintf("%.2f", p[ok & p >= 0.01])
+  mid <- ok & p >= 0.001 & p < 0.01
+  out[mid]                       <- sprintf("%.3f", p[mid])      # 3 decimal places, e.g. 0.00467 -> "0.005"
+  out[ok & p < 0.001]            <- "<0.001"
+  out
+}
+
+# R2 / adjR2: 2 decimals, anything below 0.01 shown as "<0.01"
+fmt_r2 <- function(x) {
+  out <- rep(NA_character_, length(x))
+  ok  <- !is.na(x)
+  out[ok & x < 0.01]  <- "<0.01"
+  out[ok & x >= 0.01] <- sprintf("%.2f", x[ok & x >= 0.01])
+  out
+}
+
+# One row per TOE. Columns: TOE, Site*Year, Treatment, Site, Year (raw P-values), adjR2
+make_toe_table <- function(toe_stats) {
+  toe_stats %>%
+    mutate(Term = as.character(Term)) %>%
+    select(TOE, Term, p, adjR2) %>%
+    pivot_wider(names_from = Term, values_from = p) %>%
+    select(TOE, `Site*Year`, Treatment, Site, Year, adjR2) %>%
+    arrange(TOE) %>%
+    mutate(across(c(`Site*Year`, Treatment, Site, Year), fmt_p),
+           adjR2 = fmt_r2(adjR2))
+}
+
+write_toe_xlsx <- function(tab, sheet, file) {
+  wb <- createWorkbook()
+  addWorksheet(wb, sheet, gridLines = FALSE)
+  writeData(wb, sheet, tab, headerStyle = hdr_style, na.string = "")
+  addStyle(wb, sheet, txt_style, rows = 2:(nrow(tab) + 1), cols = 1:ncol(tab), gridExpand = TRUE)
+  addStyle(wb, sheet, end_style, rows = nrow(tab) + 1, cols = 1:ncol(tab), gridExpand = TRUE, stack = TRUE)
+  setColWidths(wb, sheet, cols = 1:ncol(tab), widths = c(7, 11, 11, 9, 9, 9))
+  saveWorkbook(wb, file, overwrite = TRUE)
+}
+
+tab_2_fvfm   <- make_toe_table(toe_stats_fvfm)
+write_toe_xlsx(tab_2_fvfm, "Fig2_FvFm", "paper_tables/Fig2_FvFm_table.xlsx")
+
+# ChlIdx table switched off for now (only Fv/Fm is saved). To turn it back on, remove the leading # on these two lines:
+# tab_2_chlidx <- make_toe_table(toe_stats_chlidx)
+# write_toe_xlsx(tab_2_chlidx, "Fig2_ChlIdx", "paper_tables/Fig2_ChlIdx_table.xlsx")
+
+message("Tables written to paper_tables/")

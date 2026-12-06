@@ -1,6 +1,7 @@
 ##################################################################################
 ## Fig 1: Projected Shoot Area (A), Growth Rate Boxplots (B), Growth Rate vs SWHC (C)
 ## In format for paper
+## + Supplemental tables (xlsx) for A, B and C (see section at the bottom)
 ##
 ###################################################################################
 #Import libraries
@@ -8,6 +9,7 @@ library(tidyverse)
 library(car)
 library(patchwork)   # needs ggplot2 >= 3.5.0 for legend.position.inside
 library(multcompView) # multcompLetters() for the Tukey letters in B
+library(openxlsx)     # NEW: writes the supplemental tables (install.packages("openxlsx") if needed)
 
 #Import Data
 PS2_all <- read_csv("data/PS2_all.csv") %>%
@@ -24,8 +26,9 @@ GR_all <- read_csv("data/GR_all.csv") %>%
          Site      = factor(Site, levels = c("Oregon", "California")))
 
 #Overall model
-mod_PSA <- lm(PSA ~ Site * Year + Treatment, data = PS2_all)
-Anova(mod_PSA)
+mod_PSA <- lm(PSA ~ Site * Year + Treatment, data = PS2_all,
+              contrasts = list(Site = "contr.sum", Year = "contr.sum", Treatment = "contr.sum"))
+Anova(mod_PSA, type = 3)
 
 ############################################################################################################
 #Shared theme (used by A, B and C)
@@ -306,3 +309,164 @@ Fig1
 
 dir.create("paper_graphs", showWarnings = FALSE)
 ggsave("paper_graphs/Fig1.pdf", Fig1, width = 18, height = 11, units = "in", device = "pdf")
+
+
+############################################################################################################
+############################################################################################################
+## NEW: SUPPLEMENTAL TABLES (xlsx) -> paper_tables/
+##   Fig1A_table.xlsx            one row per TOE: raw P for each term + adjusted R2
+##   Fig1B_ANOVA_table.xlsx      full Type III ANOVA of GR, Early block above Late block
+##   Fig1C_regression_table.xlsx slope, P-value (slope) and R2 for each Timepoint x Site x Year group
+##
+## Rounding: Slope, Sum Sq, F value -> 2 decimals, BUT a value that would show as 0.00 is given at
+##             2 significant figures instead (e.g. 0.0034), so nothing is ever displayed as 0.00
+##           R2 and adjR2 -> 2 decimals; anything < 0.01 is shown as "<0.01"
+##           Df -> integer
+##           P-value: >= 0.01 -> 2 decimals; 0.001 to < 0.01 -> 3 decimals; < 0.001 -> "<0.001"
+############################################################################################################
+
+# Make sure openxlsx is installed and loaded (needed here even if the top of the script was not re-run)
+if (!requireNamespace("openxlsx", quietly = TRUE)) install.packages("openxlsx")
+library(openxlsx)
+
+dir.create("paper_tables", showWarnings = FALSE)
+
+hdr_style  <- createStyle(textDecoration = "bold", border = "TopBottom", borderStyle = "thin",
+                          halign = "center")                  # rule above and below the header row
+end_style  <- createStyle(border = "bottom", borderStyle = "thin")   # rule below the last row
+lab_style  <- createStyle(textDecoration = "bold", fontSize = 13)
+term_style <- createStyle(textDecoration = "bold", halign = "center")
+int_style  <- createStyle(numFmt = "0", halign = "center")
+txt_style  <- createStyle(halign = "center")                   # formatted values are stored as text; all cells centered
+
+# P-value formatter (returns text so trailing zeros are kept, e.g. "0.50", "0.00960")
+fmt_p <- function(p) {
+  out <- rep(NA_character_, length(p))
+  ok  <- !is.na(p)
+  out[ok & p >= 0.01]            <- sprintf("%.2f", p[ok & p >= 0.01])
+  mid <- ok & p >= 0.001 & p < 0.01
+  out[mid]                       <- sprintf("%.3f", p[mid])      # 3 decimal places, e.g. 0.00467 -> "0.005"
+  out[ok & p < 0.001]            <- "<0.001"
+  out
+}
+
+# Slope / Sum Sq / F value: 2 decimals, but a value that would print as 0.00 keeps 2 significant figures
+fmt_num <- function(x) {
+  out  <- rep(NA_character_, length(x))
+  ok   <- !is.na(x)
+  tiny <- ok & x != 0 & round(x, 2) == 0
+  norm <- ok & !tiny
+  out[norm] <- sprintf("%.2f", x[norm])
+  out[tiny] <- formatC(signif(x[tiny], 2), format = "fg", digits = 2, flag = "#")
+  out
+}
+
+# R2 / adjR2: 2 decimals, anything below 0.01 shown as "<0.01"
+fmt_r2 <- function(x) {
+  out <- rep(NA_character_, length(x))
+  ok  <- !is.na(x)
+  out[ok & x < 0.01]  <- "<0.01"
+  out[ok & x >= 0.01] <- sprintf("%.2f", x[ok & x >= 0.01])
+  out
+}
+
+############################################################################################################
+#Table 1A - one row per TOE. Columns: TOE, Site:Year, Treatment, Site, Year (raw P-values), adjR2
+#Uses toe_stats, which comes from the same per-TOE Type III model used for the figure
+
+tab_1A <- toe_stats %>%
+  select(TOE, Term, P, adjR2) %>%
+  pivot_wider(names_from = Term, values_from = P) %>%
+  select(TOE, `Site:Year`, Treatment, Site, Year, adjR2) %>%
+  rename(`Site*Year` = `Site:Year`) %>%
+  arrange(TOE) %>%
+  mutate(across(c(`Site*Year`, Treatment, Site, Year), fmt_p),
+         adjR2 = fmt_r2(adjR2))
+
+wb1 <- createWorkbook()
+addWorksheet(wb1, "Fig1A", gridLines = FALSE)
+writeData(wb1, "Fig1A", tab_1A, headerStyle = hdr_style)
+addStyle(wb1, "Fig1A", txt_style,  rows = 2:(nrow(tab_1A) + 1), cols = 1:6, gridExpand = TRUE)
+setColWidths(wb1, "Fig1A", cols = 1:ncol(tab_1A), widths = c(7, 11, 11, 9, 9, 9))
+addStyle(wb1, "Fig1A", end_style, rows = nrow(tab_1A) + 1, cols = 1:ncol(tab_1A), gridExpand = TRUE, stack = TRUE)
+saveWorkbook(wb1, "paper_tables/Fig1A_table.xlsx", overwrite = TRUE)
+
+############################################################################################################
+#Table 1B - full Type III ANOVA: GR ~ Site * Year + Treatment, fit separately for Early and Late
+#Laid out like the Anova() console output: Term | Sum Sq | Df | F value | Pr(>F)
+#Sum contrasts are used (as in fit_one) so the Type III tests are valid. No Tukey output.
+
+wb2 <- createWorkbook()
+addWorksheet(wb2, "Fig1B_ANOVA", gridLines = FALSE)
+
+row_now <- 1
+for (tp in c("Early", "Late")) {
+  d <- GR_all %>% filter(Timepoint == tp)
+  m <- lm(GR ~ Site * Year + Treatment, data = d,
+          contrasts = list(Site = "contr.sum", Year = "contr.sum", Treatment = "contr.sum"))
+  a <- as.data.frame(Anova(m, type = 3))
+  
+  tab_B <- tibble(Term       = sub(":", "*", rownames(a)),
+                  `Sum Sq`   = fmt_num(a[["Sum Sq"]]),
+                  Df         = as.integer(a[["Df"]]),
+                  `F value`  = fmt_num(a[["F value"]]),
+                  `Pr(>F)`   = fmt_p(a[["Pr(>F)"]]))
+  
+  first <- row_now + 2
+  last  <- row_now + 1 + nrow(tab_B)
+  
+  # label row (e.g. "Early"), then header + ANOVA rows directly beneath it
+  writeData(wb2, "Fig1B_ANOVA", paste0(tp, " -- Type III ANOVA, GR ~ Site * Year + Treatment"),
+            startRow = row_now, startCol = 1)
+  addStyle(wb2, "Fig1B_ANOVA", lab_style, rows = row_now, cols = 1)
+  
+  writeData(wb2, "Fig1B_ANOVA", tab_B, startRow = row_now + 1, startCol = 1,
+            headerStyle = hdr_style, na.string = "")        # Residuals F and P are blank, as in Anova()
+  addStyle(wb2, "Fig1B_ANOVA", term_style, rows = first:last, cols = 1)
+  addStyle(wb2, "Fig1B_ANOVA", int_style,  rows = first:last, cols = 3,          gridExpand = TRUE)
+  addStyle(wb2, "Fig1B_ANOVA", txt_style,  rows = first:last, cols = c(2, 4, 5), gridExpand = TRUE)
+  
+  addStyle(wb2, "Fig1B_ANOVA", end_style, rows = last, cols = 1:5, gridExpand = TRUE, stack = TRUE)
+  
+  row_now <- row_now + nrow(tab_B) + 4                      # one blank row between blocks
+}
+setColWidths(wb2, "Fig1B_ANOVA", cols = 1:5, widths = c(13, 10, 6, 9, 9))
+saveWorkbook(wb2, "paper_tables/Fig1B_ANOVA_table.xlsx", overwrite = TRUE)
+
+############################################################################################################
+#Table 1C - simple regression GR ~ SWHC within each Timepoint x Site x Year group
+#Slope, P-value of the slope, and plain R2 (n is added for reference)
+
+fit_reg <- function(d) {
+  m  <- lm(GR ~ SWHC, data = d)
+  sm <- summary(m)
+  tibble(n     = nobs(m),
+         Slope = coef(sm)["SWHC", "Estimate"],
+         P     = coef(sm)["SWHC", "Pr(>|t|)"],
+         R2    = sm$r.squared)
+}
+
+tab_1C <- GR_C %>%
+  group_by(Timepoint, grp) %>%
+  group_modify(~ fit_reg(.x)) %>%
+  ungroup() %>%
+  arrange(Timepoint, grp) %>%
+  rename(Group = grp, `P-value` = P) %>%
+  mutate(Group     = as.character(Group),
+         Timepoint = as.character(Timepoint),
+         n         = as.integer(n),
+         Slope     = fmt_num(Slope),
+         R2        = fmt_r2(R2),
+         `P-value` = fmt_p(`P-value`))
+
+wb3 <- createWorkbook()
+addWorksheet(wb3, "Fig1C", gridLines = FALSE)
+writeData(wb3, "Fig1C", tab_1C, headerStyle = hdr_style)
+addStyle(wb3, "Fig1C", txt_style,  rows = 2:(nrow(tab_1C) + 1), cols = 1:2,        gridExpand = TRUE)
+addStyle(wb3, "Fig1C", int_style,  rows = 2:(nrow(tab_1C) + 1), cols = 3,          gridExpand = TRUE)
+addStyle(wb3, "Fig1C", txt_style,  rows = 2:(nrow(tab_1C) + 1), cols = 4:6,        gridExpand = TRUE)
+setColWidths(wb3, "Fig1C", cols = 1:ncol(tab_1C), widths = c(10, 16, 5, 8, 9, 7))
+addStyle(wb3, "Fig1C", end_style, rows = nrow(tab_1C) + 1, cols = 1:ncol(tab_1C), gridExpand = TRUE, stack = TRUE)
+saveWorkbook(wb3, "paper_tables/Fig1C_regression_table.xlsx", overwrite = TRUE)
+
+message("Tables written to paper_tables/")
